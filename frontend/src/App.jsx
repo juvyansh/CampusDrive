@@ -50,11 +50,12 @@ function Icon({ name, size = 18, strokeWidth = 1.8 }) {
   );
 }
 
-function uploadFileWithProgress({ url, token, file, onProgress }) {
+function uploadFileWithProgress({ url, token, tenantId, file, onProgress }) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", url);
     xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+    xhr.setRequestHeader("X-Tenant-ID", tenantId || "");
     xhr.timeout = 120000;
 
     xhr.upload.addEventListener("progress", (event) => {
@@ -133,6 +134,233 @@ function FileTypeIcon({ doc }) {
   );
 }
 
+
+function WorkspacePanel({ token, activeTenant, onSelect, onMessage }) {
+  const [tenants, setTenants] = useState([]);
+  const [workspaceName, setWorkspaceName] = useState("");
+  const [inviteCode, setInviteCode] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  const loadTenants = async (preferredId = "") => {
+    const response = await fetch(`${API_URL}/api/tenants`, {
+      headers: { Authorization: `Bearer ${token}`, "X-Tenant-ID": activeTenant?.id || "" }
+    });
+    const data = await response.json();
+
+    if (!response.ok || !data.success) {
+      throw new Error(data.message || "Could not load workspaces");
+    }
+
+    const list = data.tenants || [];
+    setTenants(list);
+
+    const savedId = preferredId ||
+      localStorage.getItem("campusdrive_tenant");
+
+    const selected =
+      list.find(item => String(item.id) === String(savedId)) ||
+      list[0] || null;
+
+    if (selected) {
+      localStorage.setItem("campusdrive_tenant", selected.id);
+    } else {
+      localStorage.removeItem("campusdrive_tenant");
+    }
+
+    onSelect(selected);
+  };
+
+  useEffect(() => {
+    let active = true;
+
+    const load = async () => {
+      try {
+        const response = await fetch(`${API_URL}/api/tenants`, {
+          headers: { Authorization: `Bearer ${token}`, "X-Tenant-ID": activeTenant?.id || "" }
+        });
+        const data = await response.json();
+
+        if (!response.ok || !data.success) {
+          throw new Error(data.message || "Could not load workspaces");
+        }
+
+        if (!active) return;
+
+        const list = data.tenants || [];
+        setTenants(list);
+
+        const savedId = localStorage.getItem("campusdrive_tenant");
+        const selected =
+          list.find(item => String(item.id) === String(savedId)) ||
+          list[0] || null;
+
+        if (selected) {
+          localStorage.setItem("campusdrive_tenant", selected.id);
+        } else {
+          localStorage.removeItem("campusdrive_tenant");
+        }
+
+        onSelect(selected);
+      } catch (error) {
+        if (active) onMessage(error.message, "error");
+      }
+    };
+
+    if (token) load();
+
+    return () => {
+      active = false;
+    };
+  }, [token, onMessage, onSelect]);
+
+  const handleCreate = async (event) => {
+    event.preventDefault();
+
+    try {
+      setBusy(true);
+
+      const response = await fetch(`${API_URL}/api/tenants`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ name: workspaceName.trim() })
+      });
+
+      const data = await response.json();
+
+      if (!response.ok || !data.success) {
+        throw new Error(data.message || "Could not create workspace");
+      }
+
+      await loadTenants(data.tenant.id);
+      setWorkspaceName("");
+      onMessage("Workspace created successfully.");
+    } catch (error) {
+      onMessage(error.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleJoin = async (event) => {
+    event.preventDefault();
+
+    try {
+      setBusy(true);
+
+      const response = await fetch(`${API_URL}/api/tenants/join`, {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({ invite_code: inviteCode.trim() })
+      });
+
+      const data = await response.json();
+
+      if (!response.ok || !data.success) {
+        throw new Error(data.message || "Could not join workspace");
+      }
+
+      await loadTenants(data.tenant.id);
+      setInviteCode("");
+      onMessage("Successfully joined workspace.");
+    } catch (error) {
+      onMessage(error.message, "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const inputStyle = {
+    width: "100%",
+    minWidth: 0,
+    padding: "8px",
+    borderRadius: "7px",
+    border: "1px solid #ddd",
+    fontSize: "12px",
+    boxSizing: "border-box"
+  };
+
+  const buttonStyle = {
+    width: "100%",
+    padding: "8px",
+    borderRadius: "7px",
+    border: "1px solid #ddd",
+    cursor: "pointer",
+    fontSize: "12px",
+    fontWeight: 600
+  };
+
+  return (
+    <div style={{ padding: "10px 12px", display: "grid", gap: "9px" }}>
+      <select
+        aria-label="Select workspace"
+        value={activeTenant?.id || ""}
+        onChange={(event) => {
+          const selected = tenants.find(
+            item => String(item.id) === event.target.value
+          );
+          if (selected) onSelect(selected);
+        }}
+        style={inputStyle}
+        disabled={tenants.length === 0}
+      >
+        {tenants.length === 0 && <option value="">No workspace yet</option>}
+        {tenants.map(tenant => (
+          <option key={tenant.id} value={tenant.id}>
+            {tenant.name} ({tenant.role})
+          </option>
+        ))}
+      </select>
+
+      {activeTenant?.invite_code && (
+        <div style={{ fontSize: "11px", overflowWrap: "anywhere" }}>
+          <strong>Invite code:</strong> {activeTenant.invite_code}
+        </div>
+      )}
+
+      <form onSubmit={handleCreate} style={{ display: "grid", gap: "6px" }}>
+        <input
+          value={workspaceName}
+          onChange={event => setWorkspaceName(event.target.value)}
+          placeholder="New workspace name"
+          aria-label="New workspace name"
+          maxLength={100}
+          style={inputStyle}
+        />
+        <button
+          type="submit"
+          disabled={busy || !workspaceName.trim()}
+          style={buttonStyle}
+        >
+          + Create workspace
+        </button>
+      </form>
+
+      <form onSubmit={handleJoin} style={{ display: "grid", gap: "6px" }}>
+        <input
+          value={inviteCode}
+          onChange={event => setInviteCode(event.target.value.toUpperCase())}
+          placeholder="Enter invite code"
+          aria-label="Workspace invite code"
+          style={inputStyle}
+        />
+        <button
+          type="submit"
+          disabled={busy || !inviteCode.trim()}
+          style={buttonStyle}
+        >
+          Join workspace
+        </button>
+      </form>
+    </div>
+  );
+}
+
 function App() {
   // Authentication
   const [isLogin, setIsLogin] = useState(true);
@@ -152,6 +380,8 @@ function App() {
       return null;
     }
   });
+
+  const [activeTenant, setActiveTenant] = useState(null);
 
   // Dashboard state
   const [documents, setDocuments] = useState([]);
@@ -182,10 +412,15 @@ function App() {
   const [versionHistories, setVersionHistories] = useState({});
   const [loadingVersionId, setLoadingVersionId] = useState(null);
   const [versionUploadProgress, setVersionUploadProgress] = useState({});
+  const [activities, setActivities] = useState([]);
+  const [members, setMembers] = useState([]);
+  const [panelLoading, setPanelLoading] = useState(false);
 
   const clearSession = useCallback(() => {
     localStorage.removeItem("campusdrive_token");
     localStorage.removeItem("campusdrive_user");
+    localStorage.removeItem("campusdrive_tenant");
+    setActiveTenant(null);
     setUser(null);
     setDocuments([]);
     setStorage(null);
@@ -194,15 +429,32 @@ function App() {
     setMessageType("error");
   }, []);
 
-  const showMessage = (text, type = "success") => {
+  const showMessage = useCallback((text, type = "success") => {
     setMessage(text);
     setMessageType(type);
-  };
+  }, []);
+
+  const selectTenant = useCallback((tenant) => {
+    if (!tenant) {
+      setActiveTenant(null);
+      setDocuments([]);
+      setStorage(null);
+      return;
+    }
+    if (String(activeTenant?.id) === String(tenant.id)) return;
+    localStorage.setItem("campusdrive_tenant", tenant.id);
+    setActiveTenant(tenant);
+    setDocuments([]);
+    setStorage(null);
+    setShareLinks({});
+    setVersionHistories({});
+    setDocsLoading(true);
+  }, [activeTenant?.id]);
 
   const fetchDocuments = useCallback(async (token) => {
     try {
       const response = await fetch(`${API_URL}/api/documents`, {
-        headers: { Authorization: `Bearer ${token}` }
+        headers: { Authorization: `Bearer ${token}`, "X-Tenant-ID": activeTenant?.id || "" }
       });
 
       if (response.status === 401 || response.status === 403) {
@@ -220,12 +472,12 @@ function App() {
     } finally {
       setDocsLoading(false);
     }
-  }, [clearSession]);
+  }, [clearSession, activeTenant]);
 
   const fetchStorage = useCallback(async (token) => {
     try {
       const response = await fetch(`${API_URL}/api/documents/storage/usage`, {
-        headers: { Authorization: `Bearer ${token}` }
+        headers: { Authorization: `Bearer ${token}`, "X-Tenant-ID": activeTenant?.id || "" }
       });
 
       if (response.status === 401 || response.status === 403) {
@@ -241,11 +493,11 @@ function App() {
     } catch (error) {
       showMessage(error.message, "error");
     }
-  }, [clearSession]);
+  }, [clearSession, activeTenant]);
 
   // Initial dashboard load
   useEffect(() => {
-    if (!user) return undefined;
+    if (!user || !activeTenant?.id) return undefined;
 
     const token = localStorage.getItem("campusdrive_token");
     if (!token) return undefined;
@@ -256,7 +508,7 @@ function App() {
     const loadDashboard = async () => {
       try {
         const options = {
-          headers: { Authorization: `Bearer ${token}` },
+          headers: { Authorization: `Bearer ${token}`, "X-Tenant-ID": activeTenant?.id || "" },
           signal: controller.signal
         };
 
@@ -304,12 +556,16 @@ function App() {
       active = false;
       controller.abort();
     };
-  }, [user, clearSession]);
+  }, [user, activeTenant, clearSession]);
 
   const refreshDashboard = async () => {
     const token = localStorage.getItem("campusdrive_token");
     if (!token) {
       clearSession();
+      return;
+    }
+    if (!activeTenant?.id) {
+      showMessage("Please select a workspace first.", "error");
       return;
     }
     setDocsLoading(true);
@@ -371,6 +627,10 @@ function App() {
       showMessage("Choose a document before uploading.", "error");
       return;
     }
+    if (!activeTenant?.id) {
+      showMessage("Please select a workspace first.", "error");
+      return;
+    }
 
     try {
       setUploading(true);
@@ -382,6 +642,7 @@ function App() {
       const data = await uploadFileWithProgress({
         url: `${API_URL}/api/documents/upload`,
         token,
+        tenantId: activeTenant.id,
         file: selectedFile,
         onProgress: setUploadProgress
       });
@@ -403,7 +664,7 @@ function App() {
       const token = localStorage.getItem("campusdrive_token");
       const response = await fetch(`${API_URL}/api/share/${documentId}`, {
         method: "POST",
-        headers: { Authorization: `Bearer ${token}` }
+        headers: { Authorization: `Bearer ${token}`, "X-Tenant-ID": activeTenant?.id || "" }
       });
       const data = await response.json();
       if (!response.ok || !data.success) {
@@ -445,7 +706,7 @@ function App() {
       const token = localStorage.getItem("campusdrive_token");
       const response = await fetch(`${API_URL}/api/share/${share.share_link_id}`, {
         method: "DELETE",
-        headers: { Authorization: `Bearer ${token}` }
+        headers: { Authorization: `Bearer ${token}`, "X-Tenant-ID": activeTenant?.id || "" }
       });
       const data = await response.json();
       if (!response.ok || !data.success) throw new Error(data.message || "Could not revoke link");
@@ -466,7 +727,7 @@ function App() {
       setLoadingVersionId(documentId);
       const token = localStorage.getItem("campusdrive_token");
       const response = await fetch(`${API_URL}/api/versions/${documentId}`, {
-        headers: { Authorization: `Bearer ${token}` }
+        headers: { Authorization: `Bearer ${token}`, "X-Tenant-ID": activeTenant?.id || "" }
       });
       const data = await response.json();
       if (!response.ok || !data.success) throw new Error(data.message || "Could not load versions");
@@ -479,6 +740,130 @@ function App() {
     }
   };
 
+
+  const fetchActivities = async () => {
+    try {
+      setPanelLoading(true);
+      const token = localStorage.getItem("campusdrive_token");
+      const response = await fetch(`${API_URL}/api/activity?limit=50`, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "X-Tenant-ID": activeTenant?.id || ""
+        }
+      });
+      const data = await response.json();
+      if (!response.ok || !data.success) {
+        throw new Error(data.message || "Could not load activity");
+      }
+      setActivities(data.activities || []);
+    } catch (error) {
+      showMessage(error.message, "error");
+    } finally {
+      setPanelLoading(false);
+    }
+  };
+
+  const fetchMembers = async () => {
+    try {
+      setPanelLoading(true);
+      const token = localStorage.getItem("campusdrive_token");
+      const response = await fetch(`${API_URL}/api/tenants/members`, {
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "X-Tenant-ID": activeTenant?.id || ""
+        }
+      });
+      const data = await response.json();
+      if (!response.ok || !data.success) {
+        throw new Error(data.message || "Could not load members");
+      }
+      setMembers(data.members || []);
+    } catch (error) {
+      showMessage(error.message, "error");
+    } finally {
+      setPanelLoading(false);
+    }
+  };
+
+  const handleRemoveMember = async (member) => {
+    if (!window.confirm(`Remove ${member.name} from this workspace?`)) return;
+    try {
+      const token = localStorage.getItem("campusdrive_token");
+      const response = await fetch(
+        `${API_URL}/api/tenants/members/${member.user_id}`,
+        {
+          method: "DELETE",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "X-Tenant-ID": activeTenant?.id || ""
+          }
+        }
+      );
+      const data = await response.json();
+      if (!response.ok || !data.success) {
+        throw new Error(data.message || "Could not remove member");
+      }
+      showMessage("Member removed successfully.");
+      await fetchMembers();
+    } catch (error) {
+      showMessage(error.message, "error");
+    }
+  };
+
+  const handleRegenerateInvite = async () => {
+    if (!window.confirm("Regenerate this invite code? The previous code will stop working.")) return;
+    try {
+      const token = localStorage.getItem("campusdrive_token");
+      const response = await fetch(
+        `${API_URL}/api/tenants/invite-code/regenerate`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "X-Tenant-ID": activeTenant?.id || ""
+          }
+        }
+      );
+      const data = await response.json();
+      if (!response.ok || !data.success) {
+        throw new Error(data.message || "Could not regenerate invite code");
+      }
+      setActiveTenant(previous => ({
+        ...previous,
+        invite_code: data.invite_code
+      }));
+      showMessage("Invite code regenerated.");
+    } catch (error) {
+      showMessage(error.message, "error");
+    }
+  };
+
+  const handleRestoreVersion = async (documentId, versionNumber) => {
+    if (!window.confirm(`Restore version ${versionNumber}? The current file will become a previous version.`)) return;
+    try {
+      const token = localStorage.getItem("campusdrive_token");
+      const response = await fetch(
+        `${API_URL}/api/versions/${documentId}/restore/${versionNumber}`,
+        {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "X-Tenant-ID": activeTenant?.id || ""
+          }
+        }
+      );
+      const data = await response.json();
+      if (!response.ok || !data.success) {
+        throw new Error(data.message || "Could not restore version");
+      }
+      showMessage(data.message || "Version restored successfully.");
+      await refreshDashboard();
+      await handleViewVersions(documentId);
+    } catch (error) {
+      showMessage(error.message, "error");
+    }
+  };
+
   const handleUploadVersion = async (documentId, file) => {
     if (!file) return;
     try {
@@ -487,6 +872,7 @@ function App() {
       const data = await uploadFileWithProgress({
         url: `${API_URL}/api/versions/${documentId}`,
         token,
+        tenantId: activeTenant?.id,
         file,
         onProgress: (percentage) => setVersionUploadProgress((previous) => ({ ...previous, [documentId]: percentage }))
       });
@@ -505,13 +891,46 @@ function App() {
     }
   };
 
+
+  const handleDownload = async (documentId) => {
+    const downloadWindow = window.open("", "_blank");
+
+    try {
+      const token = localStorage.getItem("campusdrive_token");
+      const response = await fetch(
+        `${API_URL}/api/documents/${documentId}/download`,
+        {
+          headers: {
+            Authorization: `Bearer ${token}`,
+            "X-Tenant-ID": activeTenant?.id || ""
+          }
+        }
+      );
+
+      const data = await response.json();
+
+      if (!response.ok || !data.success) {
+        throw new Error(data.message || "Could not download document");
+      }
+
+      if (downloadWindow) {
+        downloadWindow.location.href = data.download_url;
+      } else {
+        window.open(data.download_url, "_blank", "noopener,noreferrer");
+      }
+    } catch (error) {
+      if (downloadWindow) downloadWindow.close();
+      showMessage(error.message, "error");
+    }
+  };
+
   const handleDelete = async (id) => {
     if (!window.confirm("Delete this document and its complete version history? This cannot be undone.")) return;
     try {
       const token = localStorage.getItem("campusdrive_token");
       const response = await fetch(`${API_URL}/api/documents/${id}`, {
         method: "DELETE",
-        headers: { Authorization: `Bearer ${token}` }
+        headers: { Authorization: `Bearer ${token}`, "X-Tenant-ID": activeTenant?.id || "" }
       });
       const data = await response.json();
       if (!response.ok || !data.success) throw new Error(data.message || "Deletion failed");
@@ -536,6 +955,8 @@ function App() {
   const handleLogout = () => {
     localStorage.removeItem("campusdrive_token");
     localStorage.removeItem("campusdrive_user");
+    localStorage.removeItem("campusdrive_tenant");
+    setActiveTenant(null);
     setUser(null);
     setDocuments([]);
     setStorage(null);
@@ -669,12 +1090,24 @@ function App() {
         </div>
 
         <div className="sidebar-workspace-label">WORKSPACE</div>
+        <WorkspacePanel
+          token={localStorage.getItem("campusdrive_token")}
+          activeTenant={activeTenant}
+          onSelect={selectTenant}
+          onMessage={showMessage}
+        />
         <nav className="sidebar-nav" aria-label="Main navigation">
           <button className={activeSection === "overview" ? "nav-item active" : "nav-item"} onClick={() => setSection("overview", "all")}>
             <Icon name="overview" size={18} /><span>Overview</span>
           </button>
           <button className={activeSection === "files" && typeFilter === "all" ? "nav-item active" : "nav-item"} onClick={() => setSection("files", "all")}>
             <Icon name="files" size={18} /><span>All files</span><span className="nav-count">{documentCounts.all}</span>
+          </button>
+          <button className={activeSection === "activity" ? "nav-item active" : "nav-item"} onClick={() => { setActiveSection("activity"); fetchActivities(); }}>
+            <Icon name="history" size={18} /><span>Activity history</span>
+          </button>
+          <button className={activeSection === "members" ? "nav-item active" : "nav-item"} onClick={() => { setActiveSection("members"); fetchMembers(); }}>
+            <Icon name="files" size={18} /><span>Workspace members</span>
           </button>
         </nav>
 
@@ -720,13 +1153,70 @@ function App() {
           <section className="welcome-row">
             <div>
               <div className="welcome-eyebrow">YOUR STUDENT WORKSPACE</div>
-              <h1>{activeSection === "overview" ? `Good to see you, ${firstName}` : "Your files"}<span className="welcome-sparkle">✦</span></h1>
+              <h1>{activeSection === "overview" ? `Good to see you, ${firstName}` : activeSection === "activity" ? "Workspace activity" : activeSection === "members" ? "Workspace members" : "Your files"}<span className="welcome-sparkle">✦</span></h1>
               <p>{activeSection === "overview" ? "Everything you need for your academic life, neatly in one place." : "Find, organize, and manage your academic documents."}</p>
             </div>
             <button className="refresh-control" onClick={refreshDashboard} disabled={docsLoading}><span className={docsLoading ? "refresh-spinner" : ""}>↻</span> {docsLoading ? "Refreshing" : "Refresh"}</button>
           </section>
 
           {message && <div className={`notice notice-${messageType}`} role="status"><span className="notice-mark"><Icon name={messageType === "error" ? "close" : "check"} size={14} /></span>{message}<button onClick={() => setMessage("")} aria-label="Dismiss message"><Icon name="close" size={15} /></button></div>}
+
+
+          {activeSection === "activity" && (
+            <section style={{ background: "#fff", border: "1px solid #eee", borderRadius: "12px", padding: "22px", marginBottom: "22px" }}>
+              <h2>Workspace activity</h2>
+              <p>Recent uploads, downloads, sharing, restores and deletions.</p>
+              {panelLoading ? <p>Loading activity...</p> : activities.length === 0 ? (
+                <p>No activity recorded yet.</p>
+              ) : activities.map((item) => (
+                <div key={item._id} style={{ display: "flex", justifyContent: "space-between", gap: "15px", padding: "13px 0", borderBottom: "1px solid #eee", flexWrap: "wrap" }}>
+                  <div>
+                    <strong style={{ textTransform: "capitalize" }}>{(item.action || "").replace("_", " ")}</strong>
+                    <div style={{ fontSize: "13px", color: "#777", marginTop: "4px" }}>
+                      {item.user?.name || (item.actor_type === "public_link" ? "Public link visitor" : "Workspace user")}
+                      {" · "}
+                      {item.document?.file_name || item.details?.file_name || "Workspace"}
+                    </div>
+                  </div>
+                  <small>{item.createdAt ? new Date(item.createdAt).toLocaleString() : ""}</small>
+                </div>
+              ))}
+              <button style={{ marginTop: "15px" }} onClick={fetchActivities}>Refresh activity</button>
+            </section>
+          )}
+
+          {activeSection === "members" && (
+            <section style={{ background: "#fff", border: "1px solid #eee", borderRadius: "12px", padding: "22px", marginBottom: "22px" }}>
+              <h2>Workspace members</h2>
+              <p>Manage access to {activeTenant?.name || "this workspace"}.</p>
+
+              {activeTenant?.role === "owner" && (
+                <div style={{ padding: "14px", background: "#f8f7ff", borderRadius: "9px", marginBottom: "18px" }}>
+                  <strong>Workspace invite code</strong>
+                  <div style={{ fontSize: "20px", fontWeight: 800, letterSpacing: "2px", margin: "8px 0" }}>
+                    {activeTenant.invite_code || "Unavailable"}
+                  </div>
+                  <button onClick={handleRegenerateInvite}>Regenerate invite code</button>
+                </div>
+              )}
+
+              {panelLoading ? <p>Loading members...</p> : members.length === 0 ? (
+                <p>No members found.</p>
+              ) : members.map((member) => (
+                <div key={member.user_id} style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px", padding: "13px 0", borderBottom: "1px solid #eee", flexWrap: "wrap" }}>
+                  <div>
+                    <strong>{member.name || "Unknown user"}</strong>
+                    <div style={{ fontSize: "12px", color: "#777" }}>{member.email}</div>
+                    <small style={{ textTransform: "capitalize" }}>{member.role}</small>
+                  </div>
+                  {activeTenant?.role === "owner" && member.role === "member" && (
+                    <button onClick={() => handleRemoveMember(member)}>Remove member</button>
+                  )}
+                </div>
+              ))}
+              <button style={{ marginTop: "15px" }} onClick={fetchMembers}>Refresh members</button>
+            </section>
+          )}
 
           {activeSection === "overview" && <>
             <section className="stats-grid" aria-label="Workspace statistics">
@@ -764,7 +1254,7 @@ function App() {
             </section>
           </>}
 
-          <section className="upload-workspace-section">
+          <section className="upload-workspace-section" style={{ display: ["activity", "members"].includes(activeSection) ? "none" : undefined }}>
             <div className="section-heading-row">
               <div><div className="section-kicker">ADD TO YOUR WORKSPACE</div><h2>Upload a document</h2></div>
               <span className="file-limit-label">PDF · PNG · JPG · DOCX <b>15 MB max</b></span>
@@ -802,7 +1292,7 @@ function App() {
             </form>
           </section>
 
-          <section className="files-workspace-section">
+          <section className="files-workspace-section" style={{ display: ["activity", "members"].includes(activeSection) ? "none" : undefined }}>
             <div className="files-section-top">
               <div><div className="section-kicker">YOUR LIBRARY</div><h2>{activeSection === "overview" ? "Recent documents" : "Browse documents"}</h2><p>{activeSection === "overview" ? "Your latest academic files, ready when you are." : `Showing ${filteredDocuments.length} of ${documents.length} documents.`}</p></div>
               <button className="view-all-button" onClick={() => setSection("files", "all")}>View all files <Icon name="arrow" size={15} /></button>
@@ -832,13 +1322,14 @@ function App() {
                         <div className="file-card-details"><h3 title={doc.file_name}>{doc.file_name}</h3><p>{formatSize(doc.file_size)} <span>·</span> {formatDate(doc.createdAt)}</p></div>
                       </div>
                       <div className="file-card-actions">
-                        {doc.download_url && <a className="file-action-download" href={doc.download_url} target="_blank" rel="noreferrer" title="Download"><Icon name="download" size={15} /><span>Download</span></a>}
+                        <button className="file-action-download" onClick={() => handleDownload(id)} title="Download"><Icon name="download" size={15} /><span>Download</span></button>
                         <button onClick={() => handleShare(id)} title="Create sharing link"><Icon name="share" size={15} /><span>Share</span></button>
                         <button onClick={() => handleViewVersions(id)} disabled={loadingVersionId === id} title="View versions"><Icon name="history" size={15} /><span>{loadingVersionId === id ? "Loading" : "Versions"}</span></button>
                         <button className="file-action-delete" onClick={() => handleDelete(id)} title="Delete document"><Icon name="trash" size={15} /><span>Delete</span></button>
                       </div>
                       {shareLinks[id] && <div className="file-expanded-panel share-expanded"><div className="expanded-heading"><strong>Sharing link is active</strong><button onClick={() => setShareLinks((previous) => { const updated = { ...previous }; delete updated[id]; return updated; })} aria-label="Close sharing details"><Icon name="close" size={15} /></button></div><input readOnly value={shareLinks[id].share_url} onClick={(event) => event.target.select()} /><div className="expanded-panel-footer"><span>Expires {shareLinks[id].expires_at ? new Date(shareLinks[id].expires_at).toLocaleString() : "according to link policy"}</span><div><button onClick={() => handleCopyLink(shareLinks[id].share_url)}>Copy link</button><button className="revoke-link-button" onClick={() => handleRevokeShare(id)}>Revoke</button></div></div></div>}
-                      {versionHistories[id] && <div className="file-expanded-panel version-expanded"><div className="expanded-heading"><strong>Version history</strong><span>{versionHistories[id].length} saved version(s)</span></div>{versionHistories[id].map((version) => <div className="version-item-new" key={version.version_number}><div><strong>Version {version.version_number} {version.is_current && <em>Current</em>}</strong><span>{formatSize(version.file_size)}</span></div>{version.download_url && <a href={version.download_url} target="_blank" rel="noreferrer">Download</a>}</div>)}<label className="version-upload-new">Upload a new version<input type="file" accept=".pdf,.png,.jpg,.jpeg,.docx" disabled={loadingVersionId === id} onChange={(event) => { const file = event.target.files?.[0]; if (file) handleUploadVersion(id, file); event.target.value = ""; }} /></label>{versionUploadProgress[id] !== undefined && <div className="upload-progress-new"><div><span>Uploading new version</span><strong>{versionUploadProgress[id]}%</strong></div><div className="progress-track-new"><i style={{ width: `${versionUploadProgress[id]}%` }} /></div></div>}</div>}
+                      {versionHistories[id] && <div className="file-expanded-panel version-expanded"><div className="expanded-heading"><strong>Version history</strong><span>{versionHistories[id].length} saved version(s)</span></div>{versionHistories[id].map((version) => <div className="version-item-new" key={version.version_number}><div><strong>Version {version.version_number} {version.is_current && <em>Current</em>}</strong><span>{formatSize(version.file_size)}</span></div>{version.download_url && <a href={version.download_url} target="_blank" rel="noreferrer">Download</a>}
+                        {!version.is_current && <button onClick={() => handleRestoreVersion(id, version.version_number)}>Restore</button>}</div>)}<label className="version-upload-new">Upload a new version<input type="file" accept=".pdf,.png,.jpg,.jpeg,.docx" disabled={loadingVersionId === id} onChange={(event) => { const file = event.target.files?.[0]; if (file) handleUploadVersion(id, file); event.target.value = ""; }} /></label>{versionUploadProgress[id] !== undefined && <div className="upload-progress-new"><div><span>Uploading new version</span><strong>{versionUploadProgress[id]}%</strong></div><div className="progress-track-new"><i style={{ width: `${versionUploadProgress[id]}%` }} /></div></div>}</div>}
                     </article>
                   );
                 })}

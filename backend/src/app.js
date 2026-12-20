@@ -1,35 +1,57 @@
-import versionRoutes from "./routes/version.routes.js";
-import shareRoutes from "./routes/share.routes.js";
-import documentRoutes from "./routes/document.routes.js";
-import authRoutes from "./routes/auth.routes.js";
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
 
 import { config } from "./config/config.js";
+
 import healthRoutes from "./routes/health.routes.js";
+import authRoutes from "./routes/auth.routes.js";
+import documentRoutes from "./routes/document.routes.js";
+import filesRoutes from "./routes/files.routes.js";
+import shareRoutes from "./routes/share.routes.js";
+import versionRoutes from "./routes/version.routes.js";
+import tenantRoutes from "./routes/tenant.routes.js";
+import activityRoutes from "./routes/activity.routes.js";
+import { accessSharedDocument } from "./controllers/share.controller.js";
 
 const app = express();
 
-// Security headers
 app.use(helmet());
 
-// Frontend connection
-app.use(cors({
-  origin: config.FRONTEND_URL
-}));
+const allowedOrigins = new Set([
+  config.FRONTEND_URL,
+  "https://campus-drive-nu.vercel.app",
+  "http://localhost:5173",
+  "http://127.0.0.1:5173"
+].filter(Boolean));
 
-// JSON request handling
+const corsOptions = {
+  origin(origin, callback) {
+    if (!origin || allowedOrigins.has(origin)) {
+      return callback(null, true);
+    }
+    return callback(new Error("Origin not allowed by CampusDrive CORS policy"));
+  },
+  methods: ["GET", "POST", "DELETE", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization", "X-Tenant-ID"],
+  maxAge: 86400
+};
+
+app.use(cors(corsOptions));
 app.use(express.json({ limit: "1mb" }));
 
-// Health-check API
 app.use("/health", healthRoutes);
 app.use("/api/auth", authRoutes);
+app.use("/api/tenants", tenantRoutes);
 app.use("/api/documents", documentRoutes);
+app.use("/api/files", filesRoutes);
 app.use("/api/share", shareRoutes);
 app.use("/api/versions", versionRoutes);
+app.use("/api/activity", activityRoutes);
 
-// Root API
+// Required public share-link endpoint.
+app.get("/s/:token", accessSharedDocument);
+
 app.get("/", (req, res) => {
   res.json({
     message: "CampusDrive API is running",
@@ -37,7 +59,6 @@ app.get("/", (req, res) => {
   });
 });
 
-// Handle unknown routes
 app.use((req, res) => {
   res.status(404).json({
     success: false,
@@ -45,7 +66,6 @@ app.use((req, res) => {
   });
 });
 
-// Central error handler
 app.use((err, req, res, next) => {
   console.error(err);
 

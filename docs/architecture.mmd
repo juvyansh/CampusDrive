@@ -1,0 +1,9 @@
+flowchart TD
+  U[Users / Browser] -->|HTTPS REST API| F[React + Vite on Vercel]
+  F --> B[Express API on Render]
+  B -->|Users, tenants, memberships, metadata, versions, activity| M[(MongoDB Atlas)]
+  B -->|Private file objects and signed URLs| S[(Supabase Storage)]
+  B --> T[Tenant middleware and role checks]
+  T --> Q[15 MB workspace quota]
+  T --> V[3 retained versions]
+  T --> L[10-minute share links]
