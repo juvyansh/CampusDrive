@@ -180,8 +180,8 @@ The health endpoint returns `roll_no`, `problem`, and `commit`.
 - **GitHub repository:** https://github.com/juvyansh/CampusDrive
 - **Demo video (2–3 minutes):** [ADD VIDEO URL]
 - **Architecture diagram:** `docs/architecture.svg` (export to PNG or PDF if the submission portal requires those formats)
-- **Test account:** [ADD DEMO ACCOUNT DETAILS SECURELY IN THE SUBMISSION FORM; DO NOT COMMIT PASSWORDS HERE]
-
+- **Test account:** [Evaluator test account credentials will be provided
+through the official hackathon submission form.]
 Before final submission, verify that the live frontend and backend are running the same final commit and test the complete upload, quota, sharing, version restore, activity, and tenant-isolation flows.
 
 ## 8. AI Tools Declaration
