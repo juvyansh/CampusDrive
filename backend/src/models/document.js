@@ -1,9 +1,13 @@
-
-
 import mongoose from "mongoose";
 
 const documentSchema = new mongoose.Schema(
   {
+    tenant: {
+      type: mongoose.Schema.Types.ObjectId,
+      ref: "Tenant",
+      default: null,
+      index: true
+    },
     owner: {
       type: mongoose.Schema.Types.ObjectId,
       ref: "User",
@@ -34,6 +38,9 @@ const documentSchema = new mongoose.Schema(
   },
   { timestamps: true }
 );
+
+documentSchema.index({ tenant: 1, createdAt: -1 });
+documentSchema.index({ tenant: 1, owner: 1 });
 
 const Document = mongoose.model("Document", documentSchema);
 

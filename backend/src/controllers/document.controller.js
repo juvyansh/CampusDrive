@@ -1,11 +1,9 @@
-
 import mongoose from "mongoose";
 
 import Document from "../models/document.js";
 import FileVersion from "../models/FileVersion.js";
 import ShareLink from "../models/Sharelink.js";
-
-import { config } from "../config/config.js";
+import ActivityLog from "../models/ActivityLog.js";
 
 import {
   uploadToSupabase,
@@ -13,33 +11,36 @@ import {
   createDownloadUrl
 } from "../services/storage.service.js";
 
-// ==========================================
-// CALCULATE TOTAL STORAGE USED BY A STUDENT
-// ==========================================
-
-const getUsedStorageBytes = async (ownerId) => {
+const getUsedStorageBytes = async (tenantId) => {
   const [documents, versions] = await Promise.all([
-    Document.find({ owner: ownerId }).select("file_size"),
-
-    FileVersion.find({ uploaded_by: ownerId }).select("file_size")
+    Document.find({ tenant: tenantId }).select("file_size"),
+    FileVersion.find({ tenant: tenantId }).select("file_size")
   ]);
 
-  const documentBytes = documents.reduce(
+  return [...documents, ...versions].reduce(
     (total, file) => total + Number(file.file_size || 0),
     0
   );
-
-  const versionBytes = versions.reduce(
-    (total, file) => total + Number(file.file_size || 0),
-    0
-  );
-
-  return documentBytes + versionBytes;
 };
 
+const recordActivity = async ({ tenant, user, action, document, details }) => {
+  try {
+    await ActivityLog.create({
+      tenant,
+      user,
+      action,
+      document: document || null,
+      details: details || {}
+    });
+  } catch (error) {
+    console.error("Activity log error:", error.message);
+  }
+};
+
+const toMB = (bytes) => Number((bytes / (1024 * 1024)).toFixed(2));
 
 // ==========================================
-// UPLOAD DOCUMENT WITH STORAGE QUOTA CHECK
+// UPLOAD DOCUMENT
 // ==========================================
 
 export const uploadDocument = async (req, res) => {
@@ -53,22 +54,17 @@ export const uploadDocument = async (req, res) => {
       });
     }
 
-    const ownerId = req.user.id;
-
-    // Read configured storage quota
-    const quotaBytes = Number(config.TENANT_QUOTA_BYTES);
+    const tenantId = req.tenant.id;
+    const userId = req.user.id;
+    const quotaBytes = Number(req.tenant.quota_bytes);
+    const fileSize = Number(req.file.size);
 
     if (!Number.isSafeInteger(quotaBytes) || quotaBytes <= 0) {
-      console.error("Invalid storage quota configuration");
-
       return res.status(500).json({
         success: false,
-        message: "Storage configuration error"
+        message: "Workspace storage configuration error"
       });
     }
-
-    // Get actual file size
-    const fileSize = Number(req.file.size);
 
     if (!Number.isSafeInteger(fileSize) || fileSize <= 0) {
       return res.status(400).json({
@@ -77,19 +73,12 @@ export const uploadDocument = async (req, res) => {
       });
     }
 
-    // Calculate current storage usage
-    const usedBytes = await getUsedStorageBytes(ownerId);
-
-    // Calculate projected storage after upload
+    const usedBytes = await getUsedStorageBytes(tenantId);
+    const availableBytes = Math.max(0, quotaBytes - usedBytes);
     const projectedBytes = usedBytes + fileSize;
 
-    const availableBytes = Math.max(
-      0,
-      quotaBytes - usedBytes
-    );
-
-    // Diagnostic logging
-    console.log("[STORAGE QUOTA CHECK]", {
+    console.log("[TENANT STORAGE QUOTA CHECK]", {
+      tenantId,
       uploadedFileBytes: fileSize,
       existingStorageBytes: usedBytes,
       quotaBytes,
@@ -98,55 +87,60 @@ export const uploadDocument = async (req, res) => {
       shouldReject: projectedBytes > quotaBytes
     });
 
-    // Reject uploads that exceed total account storage
     if (projectedBytes > quotaBytes) {
-      console.log("Upload rejected: storage quota exceeded");
-
       return res.status(413).json({
         success: false,
         code: "STORAGE_QUOTA_EXCEEDED",
-        message: "Storage quota exceeded. Please delete some files before uploading.",
+        message: `Workspace quota exceeded. ${toMB(availableBytes)} MB available; selected file is ${toMB(fileSize)} MB.`,
         storage: {
           used_bytes: usedBytes,
           file_size_bytes: fileSize,
           quota_bytes: quotaBytes,
-          available_bytes: availableBytes
+          available_bytes: availableBytes,
+          used_mb: toMB(usedBytes),
+          file_size_mb: toMB(fileSize),
+          quota_mb: toMB(quotaBytes),
+          available_mb: toMB(availableBytes)
         }
       });
     }
 
-    // Upload file to Supabase only after quota validation
-    storagePath = await uploadToSupabase(ownerId, req.file);
+    // New files are stored under the tenant ID in Supabase.
+    storagePath = await uploadToSupabase(tenantId, req.file);
 
-    // Save document metadata
     const document = await Document.create({
-      owner: ownerId,
+      tenant: tenantId,
+      owner: userId,
       file_name: req.file.originalname,
       storage_path: storagePath,
       file_type: req.file.mimetype,
       file_size: fileSize
     });
 
-    console.log("Document uploaded successfully:", document._id);
+    await recordActivity({
+      tenant: tenantId,
+      user: userId,
+      action: "upload",
+      document: document._id,
+      details: {
+        file_name: document.file_name,
+        file_size: fileSize
+      }
+    });
 
     return res.status(201).json({
       success: true,
       message: "File uploaded successfully",
       document
     });
-
   } catch (error) {
     console.error("Document upload error:", error.message);
 
-    // Remove uploaded file if database operation fails
     if (storagePath) {
       try {
         await deleteFromSupabase(storagePath);
       } catch (cleanupError) {
-        console.error(
-          "Cleanup error:",
-          cleanupError.message
-        );
+        console.error("Upload cleanup error:", cleanupError.message);
       }
     }
 
@@ -159,13 +153,15 @@ export const uploadDocument = async (req, res) => {
 
 
 // ==========================================
-// GET USER'S DOCUMENTS
+// GET TENANT DOCUMENTS
 // ==========================================
 
 export const getMyDocuments = async (req, res) => {
   try {
+    const tenantId = req.tenant.id;
+
     const documents = await Document.find({
-      owner: req.user.id
+      tenant: tenantId
     }).sort({ createdAt: -1 });
 
     const result = await Promise.all(
@@ -174,11 +170,7 @@ export const getMyDocuments = async (req, res) => {
         file_name: doc.file_name,
         file_type: doc.file_type,
         file_size: doc.file_size,
-        createdAt: doc.createdAt,
-
-        download_url: await createDownloadUrl(
-          doc.storage_path
-        )
+        createdAt: doc.createdAt
       }))
     );
 
@@ -187,13 +179,12 @@ export const getMyDocuments = async (req, res) => {
       count: result.length,
       documents: result
     });
-
   } catch (error) {
     console.error("Fetch documents error:", error.message);
 
     return res.status(500).json({
       success: false,
-      message: "Failed to fetch documents"
+      message: "Failed to fetch workspace documents"
     });
   }
 };
@@ -216,56 +207,132 @@ export const deleteDocument = async (req, res) => {
 
     const document = await Document.findOne({
       _id: id,
-      owner: req.user.id
+      tenant: req.tenant.id
     });
 
     if (!document) {
       return res.status(404).json({
         success: false,
-        message: "Document not found"
+        message: "Document not found in this workspace"
+      });
+    }
+
+    const isUploader = String(document.owner) === String(req.user.id);
+    const isWorkspaceOwner = req.tenant.role === "owner";
+
+    if (!isUploader && !isWorkspaceOwner) {
+      return res.status(403).json({
+        success: false,
+        message: "Only the uploader or workspace owner can delete this document"
       });
     }
 
     const versions = await FileVersion.find({
-      document: document._id
+      document: document._id,
+      tenant: req.tenant.id
     });
 
     const storagePaths = [
       document.storage_path,
-      ...versions.map(version => version.storage_path)
+      ...versions.map((version) => version.storage_path)
     ];
 
-    // Remove files from Supabase
     for (const storagePath of storagePaths) {
       await deleteFromSupabase(storagePath);
     }
 
-    // Remove all associated sharing links
+    await recordActivity({
+      tenant: req.tenant.id,
+      user: req.user.id,
+      action: "delete",
+      document: document._id,
+      details: {
+        file_name: document.file_name,
+        deleted_versions: versions.length
+      }
+    });
+
     await ShareLink.deleteMany({
       document: document._id
     });
 
-    // Remove version history
     await FileVersion.deleteMany({
-      document: document._id
+      document: document._id,
+      tenant: req.tenant.id
     });
 
-    // Remove document metadata
     await document.deleteOne();
-
-    console.log("Document and history deleted:", id);
 
     return res.status(200).json({
       success: true,
       message: "Document and its complete history deleted successfully"
     });
-
   } catch (error) {
     console.error("Document deletion error:", error.message);
 
     return res.status(500).json({
       success: false,
       message: "Document deletion failed"
+    });
+  }
+};
+
+// ==========================================
+// DOWNLOAD DOCUMENT WITH ACTIVITY LOGGING
+// ==========================================
+
+export const getDocumentDownloadUrl = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    if (!mongoose.isValidObjectId(id)) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid document ID"
+      });
+    }
+
+    const document = await Document.findOne({
+      _id: id,
+      tenant: req.tenant.id
+    });
+
+    if (!document) {
+      return res.status(404).json({
+        success: false,
+        message: "Document not found in this workspace"
+      });
+    }
+
+    const downloadUrl = await createDownloadUrl(
+      document.storage_path,
+      undefined,
+      document.file_name
+    );
+
+    // This records that a signed download URL was issued.
+    await recordActivity({
+      tenant: req.tenant.id,
+      user: req.user.id,
+      action: "download",
+      document: document._id,
+      details: {
+        file_name: document.file_name,
+        event: "download_url_issued"
+      }
+    });
+
+    return res.status(200).json({
+      success: true,
+      file_name: document.file_name,
+      download_url: downloadUrl
+    });
+  } catch (error) {
+    console.error("Private download error:", error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: "Could not prepare document download"
     });
   }
 };

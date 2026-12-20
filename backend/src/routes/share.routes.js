@@ -1,8 +1,7 @@
-
-
 import { Router } from "express";
 
 import authMiddleware from "../middleware/auth.middleware.js";
+import { requireTenant } from "../middleware/tenant.middleware.js";
 
 import {
   createShareLink,
@@ -12,24 +11,11 @@ import {
 
 const router = Router();
 
-// Create a sharing link
-router.post(
-  "/:id",
-  authMiddleware,
-  createShareLink
-);
+// Creating and revoking links require workspace membership.
+router.post("/:id", authMiddleware, requireTenant, createShareLink);
+router.delete("/:id", authMiddleware, requireTenant, revokeShareLink);
 
-// Access a shared document
-router.get(
-  "/:token",
-  accessSharedDocument
-);
-
-// Revoke a sharing link
-router.delete(
-  "/:id",
-  authMiddleware,
-  revokeShareLink
-);
+// Accessing an existing valid public link does not require login.
+router.get("/:token", accessSharedDocument);
 
 export default router;
