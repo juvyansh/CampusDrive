@@ -2,7 +2,24 @@
 import { useEffect, useState } from "react";
 import "./SharedDocument.css";
 
-const API_URL = import.meta.env.VITE_API_URL || "http://localhost:5050";
+const API_URL =
+  import.meta.env.VITE_API_URL || "http://localhost:5050";
+
+// Generate a Supabase URL that requests an actual file download
+function createDownloadUrl(signedUrl, fileName) {
+  if (!signedUrl) return "";
+
+  try {
+    const url = new URL(signedUrl);
+
+    // Supabase uses this parameter to return the file as an attachment
+    url.searchParams.set("download", fileName || "document");
+
+    return url.toString();
+  } catch {
+    return signedUrl;
+  }
+}
 
 function SharedDocument() {
   const [sharedFile, setSharedFile] = useState(null);
@@ -12,10 +29,17 @@ function SharedDocument() {
   useEffect(() => {
     const token = window.location.pathname.split("/").pop();
 
+    const controller = new AbortController();
+
     const fetchSharedDocument = async () => {
       try {
+        if (!token || token === "share") {
+          throw new Error("Invalid sharing link");
+        }
+
         const response = await fetch(
-          `${API_URL}/api/share/${encodeURIComponent(token)}`
+          `${API_URL}/api/share/${encodeURIComponent(token)}`,
+          { signal: controller.signal }
         );
 
         const data = await response.json();
@@ -26,13 +50,19 @@ function SharedDocument() {
 
         setSharedFile(data);
       } catch (err) {
-        setError(err.message);
+        if (err.name !== "AbortError") {
+          setError(err.message);
+        }
       } finally {
-        setLoading(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+        }
       }
     };
 
     fetchSharedDocument();
+
+    return () => controller.abort();
   }, []);
 
   const fileName = sharedFile?.file_name || "";
@@ -40,6 +70,14 @@ function SharedDocument() {
 
   const isPdf = extension === "pdf";
   const isImage = ["png", "jpg", "jpeg"].includes(extension);
+
+  // Keep preview and download URLs separate
+  const previewUrl = sharedFile?.download_url || "";
+
+  const downloadUrl = createDownloadUrl(
+    previewUrl,
+    fileName
+  );
 
   return (
     <div className="shared-page">
@@ -87,16 +125,17 @@ function SharedDocument() {
 
               <div className="shared-expiry">
                 Link expires:{" "}
-                {new Date(sharedFile.expires_at).toLocaleString()}
+                {new Date(
+                  sharedFile.expires_at
+                ).toLocaleString()}
               </div>
 
               <a
-                href={sharedFile.download_url}
-                target="_blank"
-                rel="noopener noreferrer"
+                href={downloadUrl}
+                download={fileName}
                 className="shared-download-button"
               >
-                Download Document →
+                Download Document ↓
               </a>
 
               <p className="shared-security">
@@ -104,7 +143,7 @@ function SharedDocument() {
               </p>
             </section>
 
-            {/* Document preview */}
+            {/* Read-only document preview */}
             <section className="preview-container">
               <div className="preview-heading">
                 <h2>Document Preview</h2>
@@ -113,14 +152,14 @@ function SharedDocument() {
 
               {isPdf ? (
                 <iframe
-                  src={sharedFile.download_url}
+                  src={previewUrl}
                   title={`Preview of ${fileName}`}
                   className="pdf-preview"
                 />
               ) : isImage ? (
                 <div className="image-preview">
                   <img
-                    src={sharedFile.download_url}
+                    src={previewUrl}
                     alt={fileName}
                   />
                 </div>
