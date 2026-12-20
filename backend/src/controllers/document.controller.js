@@ -13,23 +13,35 @@ import {
   createDownloadUrl
 } from "../services/storage.service.js";
 
-// Calculate total storage used by a student
+// ==========================================
+// CALCULATE TOTAL STORAGE USED BY A STUDENT
+// ==========================================
+
 const getUsedStorageBytes = async (ownerId) => {
-  const documents = await Document.find({
-    owner: ownerId
-  }).select("file_size");
+  const [documents, versions] = await Promise.all([
+    Document.find({ owner: ownerId }).select("file_size"),
 
-  const versions = await FileVersion.find({
-    uploaded_by: ownerId
-  }).select("file_size");
+    FileVersion.find({ uploaded_by: ownerId }).select("file_size")
+  ]);
 
-  return [...documents, ...versions].reduce(
-    (total, file) => total + file.file_size,
+  const documentBytes = documents.reduce(
+    (total, file) => total + Number(file.file_size || 0),
     0
   );
+
+  const versionBytes = versions.reduce(
+    (total, file) => total + Number(file.file_size || 0),
+    0
+  );
+
+  return documentBytes + versionBytes;
 };
 
-// Upload document
+
+// ==========================================
+// UPLOAD DOCUMENT WITH STORAGE QUOTA CHECK
+// ==========================================
+
 export const uploadDocument = async (req, res) => {
   let storagePath;
 
@@ -43,24 +55,79 @@ export const uploadDocument = async (req, res) => {
 
     const ownerId = req.user.id;
 
-    const usedBytes = await getUsedStorageBytes(ownerId);
+    // Read configured storage quota
+    const quotaBytes = Number(config.TENANT_QUOTA_BYTES);
 
-    if (usedBytes + req.file.size > config.TENANT_QUOTA_BYTES) {
-      return res.status(413).json({
+    if (!Number.isSafeInteger(quotaBytes) || quotaBytes <= 0) {
+      console.error("Invalid storage quota configuration");
+
+      return res.status(500).json({
         success: false,
-        message: "Total storage quota exceeded"
+        message: "Storage configuration error"
       });
     }
 
+    // Get actual file size
+    const fileSize = Number(req.file.size);
+
+    if (!Number.isSafeInteger(fileSize) || fileSize <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid or empty file"
+      });
+    }
+
+    // Calculate current storage usage
+    const usedBytes = await getUsedStorageBytes(ownerId);
+
+    // Calculate projected storage after upload
+    const projectedBytes = usedBytes + fileSize;
+
+    const availableBytes = Math.max(
+      0,
+      quotaBytes - usedBytes
+    );
+
+    // Diagnostic logging
+    console.log("[STORAGE QUOTA CHECK]", {
+      uploadedFileBytes: fileSize,
+      existingStorageBytes: usedBytes,
+      quotaBytes,
+      availableBytes,
+      projectedBytes,
+      shouldReject: projectedBytes > quotaBytes
+    });
+
+    // Reject uploads that exceed total account storage
+    if (projectedBytes > quotaBytes) {
+      console.log("Upload rejected: storage quota exceeded");
+
+      return res.status(413).json({
+        success: false,
+        code: "STORAGE_QUOTA_EXCEEDED",
+        message: "Storage quota exceeded. Please delete some files before uploading.",
+        storage: {
+          used_bytes: usedBytes,
+          file_size_bytes: fileSize,
+          quota_bytes: quotaBytes,
+          available_bytes: availableBytes
+        }
+      });
+    }
+
+    // Upload file to Supabase only after quota validation
     storagePath = await uploadToSupabase(ownerId, req.file);
 
+    // Save document metadata
     const document = await Document.create({
       owner: ownerId,
       file_name: req.file.originalname,
       storage_path: storagePath,
       file_type: req.file.mimetype,
-      file_size: req.file.size
+      file_size: fileSize
     });
+
+    console.log("Document uploaded successfully:", document._id);
 
     return res.status(201).json({
       success: true,
@@ -71,11 +138,15 @@ export const uploadDocument = async (req, res) => {
   } catch (error) {
     console.error("Document upload error:", error.message);
 
+    // Remove uploaded file if database operation fails
     if (storagePath) {
       try {
         await deleteFromSupabase(storagePath);
       } catch (cleanupError) {
-        console.error("Cleanup error:", cleanupError.message);
+        console.error(
+          "Cleanup error:",
+          cleanupError.message
+        );
       }
     }
 
@@ -87,7 +158,10 @@ export const uploadDocument = async (req, res) => {
 };
 
 
-// Get user's documents
+// ==========================================
+// GET USER'S DOCUMENTS
+// ==========================================
+
 export const getMyDocuments = async (req, res) => {
   try {
     const documents = await Document.find({
@@ -101,7 +175,10 @@ export const getMyDocuments = async (req, res) => {
         file_type: doc.file_type,
         file_size: doc.file_size,
         createdAt: doc.createdAt,
-        download_url: await createDownloadUrl(doc.storage_path)
+
+        download_url: await createDownloadUrl(
+          doc.storage_path
+        )
       }))
     );
 
@@ -122,7 +199,10 @@ export const getMyDocuments = async (req, res) => {
 };
 
 
-// Delete document and complete history
+// ==========================================
+// DELETE DOCUMENT AND COMPLETE HISTORY
+// ==========================================
+
 export const deleteDocument = async (req, res) => {
   try {
     const { id } = req.params;
@@ -155,19 +235,25 @@ export const deleteDocument = async (req, res) => {
       ...versions.map(version => version.storage_path)
     ];
 
+    // Remove files from Supabase
     for (const storagePath of storagePaths) {
       await deleteFromSupabase(storagePath);
     }
 
+    // Remove all associated sharing links
     await ShareLink.deleteMany({
       document: document._id
     });
 
+    // Remove version history
     await FileVersion.deleteMany({
       document: document._id
     });
 
+    // Remove document metadata
     await document.deleteOne();
+
+    console.log("Document and history deleted:", id);
 
     return res.status(200).json({
       success: true,
