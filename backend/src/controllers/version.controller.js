@@ -1,7 +1,5 @@
 
-
 import mongoose from "mongoose";
-
 import Document from "../models/document.js";
 import FileVersion from "../models/FileVersion.js";
 import { config } from "../config/config.js";
@@ -47,8 +45,11 @@ export const uploadNewVersion = async (req, res) => {
       });
     }
 
-    const currentVersion = document.current_version_number || 1;
-    const maxVersions = Number(config.MAX_VERSIONS) || 3;
+    const currentVersion =
+      document.current_version_number || 1;
+
+    const maxVersions =
+      Number(config.MAX_VERSIONS) || 3;
 
     // Calculate existing storage usage
     const userDocuments = await Document.find({
@@ -62,10 +63,16 @@ export const uploadNewVersion = async (req, res) => {
     const usedBytes = [
       ...userDocuments,
       ...oldVersions
-    ].reduce((total, file) => total + file.file_size, 0);
+    ].reduce(
+      (total, file) => total + file.file_size,
+      0
+    );
 
     // Check storage quota
-    if (usedBytes + req.file.size > config.TENANT_QUOTA_BYTES) {
+    if (
+      usedBytes + req.file.size >
+      config.TENANT_QUOTA_BYTES
+    ) {
       return res.status(413).json({
         success: false,
         message: "Storage quota exceeded"
@@ -73,9 +80,12 @@ export const uploadNewVersion = async (req, res) => {
     }
 
     // Upload new file to Supabase
-    newStoragePath = await uploadToSupabase(ownerId, req.file);
+    newStoragePath = await uploadToSupabase(
+      ownerId,
+      req.file
+    );
 
-    // Save the previous current version
+    // Preserve the previous current version
     const existingVersion = await FileVersion.findOne({
       document: document._id,
       version_number: currentVersion
@@ -86,23 +96,25 @@ export const uploadNewVersion = async (req, res) => {
         document: document._id,
         version_number: currentVersion,
         storage_path: document.storage_path,
+        file_name: document.file_name,
         file_type: document.file_type,
         file_size: document.file_size,
         uploaded_by: ownerId
       });
     }
 
-    // Update current document
+    // Update the current document
     document.storage_path = newStoragePath;
     document.file_name = req.file.originalname;
     document.file_type = req.file.mimetype;
     document.file_size = req.file.size;
-    document.current_version_number = currentVersion + 1;
+    document.current_version_number =
+      currentVersion + 1;
 
     await document.save();
     documentUpdated = true;
 
-    // Keep only two previous versions
+    // Keep only the allowed previous versions
     const versions = await FileVersion.find({
       document: document._id
     }).sort({ version_number: 1 });
@@ -110,7 +122,10 @@ export const uploadNewVersion = async (req, res) => {
     while (versions.length > maxVersions - 1) {
       const oldestVersion = versions.shift();
 
-      await deleteFromSupabase(oldestVersion.storage_path);
+      await deleteFromSupabase(
+        oldestVersion.storage_path
+      );
+
       await oldestVersion.deleteOne();
     }
 
@@ -122,14 +137,20 @@ export const uploadNewVersion = async (req, res) => {
     });
 
   } catch (error) {
-    console.error("Version upload error:", error.message);
+    console.error(
+      "Version upload error:",
+      error.message
+    );
 
-    // Clean up an uploaded file if the database update failed
+    // Clean up uploaded file if database update failed
     if (newStoragePath && !documentUpdated) {
       try {
         await deleteFromSupabase(newStoragePath);
       } catch (cleanupError) {
-        console.error("Cleanup error:", cleanupError.message);
+        console.error(
+          "Cleanup error:",
+          cleanupError.message
+        );
       }
     }
 
@@ -173,27 +194,43 @@ export const getDocumentVersions = async (req, res) => {
 
     // Generate download URL for current version
     const currentVersion = {
-      version_number: document.current_version_number || 1,
+      version_number:
+        document.current_version_number || 1,
+
       file_name: document.file_name,
       file_type: document.file_type,
       file_size: document.file_size,
       is_current: true,
+
       download_url: await createDownloadUrl(
-        document.storage_path
+        document.storage_path,
+        undefined,
+        document.file_name
       )
     };
 
     // Generate download URLs for previous versions
     const previousVersions = await Promise.all(
-      oldVersions.map(async (version) => ({
-        version_number: version.version_number,
-        file_type: version.file_type,
-        file_size: version.file_size,
-        is_current: false,
-        download_url: await createDownloadUrl(
-          version.storage_path
-        )
-      }))
+      oldVersions.map(async (version) => {
+        const fileName =
+          version.file_name ||
+          version.storage_path.split("/").pop() ||
+          "document";
+
+        return {
+          version_number: version.version_number,
+          file_name: fileName,
+          file_type: version.file_type,
+          file_size: version.file_size,
+          is_current: false,
+
+          download_url: await createDownloadUrl(
+            version.storage_path,
+            undefined,
+            fileName
+          )
+        };
+      })
     );
 
     return res.status(200).json({
@@ -206,7 +243,10 @@ export const getDocumentVersions = async (req, res) => {
     });
 
   } catch (error) {
-    console.error("Version history error:", error.message);
+    console.error(
+      "Version history error:",
+      error.message
+    );
 
     return res.status(500).json({
       success: false,
